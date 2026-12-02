@@ -27,12 +27,25 @@ CHANNEL = os.environ.get("KICK_CHANNEL", "dylanjamesgg")   # e.g. KICK_CHANNEL=x
 def vods():
     return json.loads(get(f"https://kick.com/api/v2/channels/{CHANNEL}/videos"))
 REND = os.environ.get("REND", "1080p60")   # older / smaller VODs may only have e.g. 720p30: frames and clips are scaled to 1080p60
+def _with_source(v):
+    """Kick's videos API stopped filling "source" (site change, 2026-12-02): resolve it once with kick_resolve.js and cache it."""
+    if v.get("source"): return v
+    here = os.path.dirname(os.path.abspath(__file__)); cache = os.path.join(here, "vod_sources.json")
+    c = json.load(open(cache)) if os.path.exists(cache) else {}
+    if str(v["id"]) not in c:
+        import subprocess
+        r = subprocess.run(["node", os.path.join(here, "kick_resolve.js"), str(v["channel_id"]), v["start_time"]],
+                           capture_output=True, text=True, timeout=180)
+        url = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
+        if not url.endswith("master.m3u8"): sys.exit(f"could not resolve VOD {v['id']} source: {r.stderr.strip()[-300:]}")
+        c[str(v["id"])] = url; json.dump(c, open(cache, "w"), indent=1)
+    v["source"] = c[str(v["id"])]; return v
 def vod(date):
     if os.environ.get("VOD_ID"):                # pick one VOD by id when a date has several
         for v in vods():
-            if str(v["id"]) == os.environ["VOD_ID"]: return v
+            if str(v["id"]) == os.environ["VOD_ID"]: return _with_source(v)
     for v in vods():
-        if (v.get("start_time") or "").startswith(date): return v
+        if (v.get("start_time") or "").startswith(date): return _with_source(v)
     sys.exit(f"no VOD starting {date}")
 def segs(v, rend, durs=False):
     """segment urls (and their real durations: Kick's segments are NOT all 10 s, so never index by t // 10)"""
